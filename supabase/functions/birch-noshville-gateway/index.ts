@@ -74,9 +74,10 @@ Deno.serve(async (req) => {
         if (voucherSkus.includes(String(p.sku))) {
           const face = item.voucher_cents, reference = String(item.machine_reference ?? "").trim();
           if (qty !== 1 || !Number.isSafeInteger(face) || face < 1 || face > 99999999999) throw new Error("Enter a valid iKhokha voucher amount");
-          if (reference && !/^[a-zA-Z0-9 _./:-]{1,64}$/.test(reference)) throw new Error("Invalid iKhokha transaction reference");
+          if (!reference) throw new Error("Enter the iKhokha receipt number for each voucher");
+          if (!/^[a-zA-Z0-9 _./:-]{1,64}$/.test(reference) || !/[a-zA-Z0-9]/.test(reference)) throw new Error("Invalid iKhokha receipt number");
           nSubtotal += face + Math.round(face / 10);
-          nPostingItems.push({ product_id: productId, qty, voucher_cents: face, machine_reference: reference || null });
+          nPostingItems.push({ product_id: productId, qty, voucher_cents: face, machine_reference: reference });
         } else {
           if (!p.is_active || !p.sellable_active || item.voucher_cents != null || item.machine_reference != null) throw new Error("Invalid Noshville item");
           const line = cents(qty * Number(p.selling_price));
