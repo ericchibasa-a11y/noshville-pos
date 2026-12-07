@@ -76,6 +76,20 @@ Deno.serve(async (req) => {
       }
       return json({ checkout_id: body.checkout_id, allocation: { feasterville: Object.fromEntries(Object.entries(a.feasterville).map(([k,v]) => [k,money(v)])), noshville: Object.fromEntries(Object.entries(a.noshville).map(([k,v]) => [k,money(v)])) }, feasterville_sale: fResult, noshville_sale: nResult });
     }
+    if (body.action === "profitability") {
+      const from=String(body.from||""),to=String(body.to||""); if(!/^\d{4}-\d{2}-\d{2}$/.test(from)||!/^\d{4}-\d{2}-\d{2}$/.test(to)||from>to)throw new Error("Valid report dates are required");
+      const fPosts=await fetch(`${F_URL}/rest/v1/birch_noshville_feasterville_posts?sale_date=gte.${from}&sale_date=lte.${to}&select=checkout_id,total`,{headers:who.headers}).then(async r=>{if(!r.ok)throw new Error("Could not load Feasterville profitability");return r.json();});
+      const fIds=fPosts.map((x:any)=>x.checkout_id),fLines=fIds.length?await fetch(`${F_URL}/rest/v1/birch_noshville_checkout_lines?checkout_id=in.(${fIds.join(",")})&select=quantity,unit_cost,cost_status`,{headers:who.headers}).then(async r=>{if(!r.ok)throw new Error("Could not load Feasterville costs");return r.json();}):[];
+      const {data:nPosts,error:nPostError}=await db.from("birch_noshville_external_sales").select("sale_id,total").gte("sale_date",from).lte("sale_date",to);if(nPostError)throw nPostError;
+      const nIds=(nPosts||[]).map((x:any)=>x.sale_id),{data:nLines,error:nLineError}=nIds.length?await db.from("sale_items").select("line_cost").in("sale_id",nIds):{data:[],error:null};if(nLineError)throw nLineError;
+      const {data:shared,error:sharedError}=await db.from("birch_noshville_shared_expenses").select("amount").gte("expense_date",from).lte("expense_date",to);if(sharedError)throw sharedError;
+      const sum=(rows:any[],key:string)=>rows.reduce((s,r)=>s+Number(r[key]||0),0),fSales=sum(fPosts,"total"),nSales=sum(nPosts||[],"total"),fCogs=fLines.reduce((s:any,r:any)=>s+(r.unit_cost==null?0:Number(r.unit_cost)*Number(r.quantity||0)),0),nCogs=sum(nLines||[],"line_cost"),sharedTotal=sum(shared||[],"amount"),ratio=fSales+nSales?fSales/(fSales+nSales):.5,fShared=Math.round(sharedTotal*ratio*100)/100,nShared=sharedTotal-fShared;
+      return json({feasterville:{sales:fSales,cogs:fCogs,shared_expenses:fShared,net_profit:fSales-fCogs-fShared,missing_cost_lines:fLines.filter((x:any)=>x.cost_status!=="ACTUAL").length},noshville:{sales:nSales,cogs:nCogs,shared_expenses:nShared,net_profit:nSales-nCogs-nShared},combined:{sales:fSales+nSales,cogs:fCogs+nCogs,shared_expenses:sharedTotal,net_profit:fSales+nSales-fCogs-nCogs-sharedTotal}});
+    }
+    if (body.action === "shared_expense") {
+      if(who.profile.role!=="manager")throw new Error("Manager access is required");const amount=Number(body.amount);if(!Number.isFinite(amount)||amount<=0)throw new Error("A valid shared expense amount is required");
+      const {data,error}=await db.from("birch_noshville_shared_expenses").insert({expense_date:body.expense_date,category:body.category,description:body.description,amount,allocation_method:body.allocation_method||"SALES_RATIO",created_by_feasterville_user_id:who.user.id}).select().single();if(error)throw error;return json({expense:data});
+    }
     if (body.action === "cashup") {
       const date = String(body.cashup_date || ""); if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) throw new Error("Cash-up date is required");
       const fRows = await fetch(`${F_URL}/rest/v1/birch_noshville_feasterville_posts?sale_date=eq.${date}&select=cash_amount,card_amount,total`, { headers: who.headers }).then(async r => { if (!r.ok) throw new Error("Could not load Feasterville cash-up data"); return r.json(); });
