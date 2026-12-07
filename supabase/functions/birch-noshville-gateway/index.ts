@@ -9,6 +9,7 @@ const json = (body: unknown, status = 200) => new Response(JSON.stringify(body),
 const cents = (n: unknown) => { const v = Math.round(Number(n) * 100); if (!Number.isSafeInteger(v) || v < 0) throw new Error("Invalid amount"); return v; };
 const money = (c: number) => c / 100;
 const voucherSkus = ["IK-ELECTRICITY", "IK-BET-VOUCHER", "IK-OTHER-VOUCHER"];
+const fixedAirtimeSku = /^VOD-AIR-[0-9]+$/;
 
 async function birchUser(req: Request) {
   const token = req.headers.get("authorization") || "";
@@ -50,7 +51,8 @@ Deno.serve(async (req) => {
         : catalog.eq("is_active", true).eq("sellable_active", true)).order("name");
       if (error) throw error;
       return json({ products: (data || []).filter(p => body.manual_vouchers !== true || p.sku !== "NS051")
-        .map(p => ({ ...p, manual_voucher: voucherSkus.includes(p.sku) })) });
+        .map(p => ({ ...p, manual_voucher: voucherSkus.includes(p.sku),
+          airtime_face_cents: fixedAirtimeSku.test(String(p.sku)) ? cents(p.selling_price) : null })) });
     }
     if (body.action === "checkout") {
       if (!/^[0-9a-f-]{36}$/i.test(String(body.checkout_id || ""))) throw new Error("Invalid checkout reference");
@@ -63,7 +65,7 @@ Deno.serve(async (req) => {
       let fSubtotal = 0;
       for (const item of fItems) { const p = fm.get(String(item.code || "")); const q = Number(item.qty); if (!p || !Number.isFinite(q) || q <= 0 || Math.round(q * 1000) !== q * 1000) throw new Error("Invalid Feasterville item"); fSubtotal += cents(q * Number(p.price)); }
       const nIds = [...new Set(nItems.map((x: any) => String(x.product_id || "")))].filter(Boolean);
-      const { data: nProducts, error: nError } = nIds.length ? await db.from("products").select("id,sku,name,selling_price,is_active,sellable_active").in("id", nIds) : { data: [], error: null };
+      const { data: nProducts, error: nError } = nIds.length ? await db.from("products").select("id,sku,name,selling_price,is_active,sellable_active,track_stock").in("id", nIds) : { data: [], error: null };
       if (nError) throw nError;
       const nm = new Map((nProducts || []).map((p: any) => [p.id, p]));
       let nSubtotal = 0, nDiscountable = 0;
@@ -71,8 +73,11 @@ Deno.serve(async (req) => {
       for (const item of nItems) {
         const productId = String(item.product_id || ""), p = nm.get(productId), qty = Number(item.qty);
         if (!p || !Number.isFinite(qty) || qty <= 0 || qty > 100000 || Math.round(qty * 1000) !== qty * 1000) throw new Error("Invalid Noshville item");
-        if (voucherSkus.includes(String(p.sku))) {
+        const fixedAirtime = fixedAirtimeSku.test(String(p.sku));
+        if (voucherSkus.includes(String(p.sku)) || fixedAirtime) {
           const face = item.voucher_cents, reference = String(item.machine_reference ?? "").trim();
+          if (fixedAirtime && (!p.is_active || !p.sellable_active || p.track_stock)) throw new Error("Airtime voucher is unavailable");
+          if (fixedAirtime && face !== cents(p.selling_price)) throw new Error("The airtime amount has changed. Refresh the POS and select the voucher again.");
           if (qty !== 1 || !Number.isSafeInteger(face) || face < 1 || face > 99999999999) throw new Error("Enter a valid iKhokha voucher amount");
           if (!reference) throw new Error("Enter the iKhokha receipt number for each voucher");
           if (!/^[a-zA-Z0-9 _./:-]{1,64}$/.test(reference) || !/[a-zA-Z0-9]/.test(reference)) throw new Error("Invalid iKhokha receipt number");
