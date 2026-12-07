@@ -90,6 +90,50 @@ Deno.serve(async (req) => {
       if(who.profile.role!=="manager")throw new Error("Manager access is required");const amount=Number(body.amount);if(!Number.isFinite(amount)||amount<=0)throw new Error("A valid shared expense amount is required");
       const {data,error}=await db.from("birch_noshville_shared_expenses").insert({expense_date:body.expense_date,category:body.category,description:body.description,amount,allocation_method:body.allocation_method||"SALES_RATIO",created_by_feasterville_user_id:who.user.id}).select().single();if(error)throw error;return json({expense:data});
     }
+    if (body.action === "cashup_report") {
+      if (who.profile.role !== "manager") return json({ error: "Manager access is required" }, 403);
+      const from = String(body.from || ""), to = String(body.to || "");
+      const validDate = (value: string) => /^\d{4}-\d{2}-\d{2}$/.test(value)
+        && Number.isFinite(Date.parse(value)) && new Date(value).toISOString().slice(0, 10) === value;
+      if (!validDate(from) || !validDate(to) || from > to) return json({ error: "Invalid date range" }, 400);
+      const nextDay = new Date(Date.parse(to) + 86400000).toISOString().slice(0, 10);
+      const dateFormat = new Intl.DateTimeFormat("en-CA", { timeZone: "Africa/Johannesburg", year: "numeric", month: "2-digit", day: "2-digit" });
+      const pageSize = 500;
+      const days: Record<string, Record<string, { cash: number; card: number; other: number }>> = {};
+      const cashups = [];
+      for (let offset = 0; ; offset += pageSize) {
+        const { data, error } = await db.from("sales")
+          .select("sale_date,payment_method,total_amount,shared:birch_noshville_external_sales(cash_amount,card_amount)")
+          .eq("status", "completed")
+          .gte("sale_date", from + "T00:00:00+02:00")
+          .lt("sale_date", nextDay + "T00:00:00+02:00")
+          .order("sale_date").order("id").range(offset, offset + pageSize - 1);
+        if (error) throw new Error("Could not load Noshville sales");
+        for (const sale of data) {
+          const day = days[dateFormat.format(new Date(sale.sale_date))] ??= {};
+          const shared = Array.isArray(sale.shared) ? sale.shared[0] : sale.shared;
+          const tender = day[shared ? "shared" : "standalone"] ??= { cash: 0, card: 0, other: 0 };
+          if (shared) {
+            tender.cash += cents(shared.cash_amount);
+            tender.card += cents(shared.card_amount);
+          } else {
+            const method = sale.payment_method === "cash" || sale.payment_method === "card" ? sale.payment_method : "other";
+            tender[method] += cents(sale.total_amount);
+          }
+        }
+        if (data.length < pageSize) break;
+      }
+      for (let offset = 0; ; offset += pageSize) {
+        const { data, error } = await db.from("birch_noshville_cashups")
+          .select("cashup_date,cashier_name,opening_float,feasterville_cash,feasterville_card,expected_cash,actual_cash,variance,closed_at,notes")
+          .gte("cashup_date", from).lte("cashup_date", to)
+          .order("cashup_date").range(offset, offset + pageSize - 1);
+        if (error) throw new Error("Could not load combined cash-ups");
+        cashups.push(...data);
+        if (data.length < pageSize) break;
+      }
+      return json({ days, cashups });
+    }
     if (body.action === "cashup") {
       const date = String(body.cashup_date || ""); if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) throw new Error("Cash-up date is required");
       const fRows = await fetch(`${F_URL}/rest/v1/birch_noshville_feasterville_posts?sale_date=eq.${date}&select=cash_amount,card_amount,total`, { headers: who.headers }).then(async r => { if (!r.ok) throw new Error("Could not load Feasterville cash-up data"); return r.json(); });
