@@ -8,6 +8,7 @@ const cors = { "Access-Control-Allow-Origin": "*", "Access-Control-Allow-Headers
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { ...cors, "Content-Type": "application/json" } });
 const cents = (n: unknown) => { const v = Math.round(Number(n) * 100); if (!Number.isSafeInteger(v) || v < 0) throw new Error("Invalid amount"); return v; };
 const money = (c: number) => c / 100;
+const voucherSkus = ["IK-ELECTRICITY", "IK-BET-VOUCHER", "IK-OTHER-VOUCHER"];
 
 async function birchUser(req: Request) {
   const token = req.headers.get("authorization") || "";
@@ -23,13 +24,15 @@ async function birchUser(req: Request) {
   return { token, user, profile, headers: h };
 }
 
-function allocation(fSubtotal: number, nSubtotal: number, discount: number, cash: number, card: number) {
+function allocation(fSubtotal: number, nSubtotal: number, discount: number, cash: number, card: number, nDiscountable = nSubtotal) {
   const subtotal = fSubtotal + nSubtotal;
   if (!subtotal) throw new Error("Basket is empty");
-  if (discount > subtotal || cash + card !== subtotal - discount) throw new Error("Discount or tender does not balance");
-  const fDiscount = Math.round(discount * fSubtotal / subtotal), nDiscount = discount - fDiscount;
+  const discountable = fSubtotal + nDiscountable;
+  if (discount > discountable || cash + card !== subtotal - discount) throw new Error("Discount or tender does not balance");
+  const fDiscount = discountable ? Math.round(discount * fSubtotal / discountable) : 0;
+  const nDiscount = discount - fDiscount;
   const fTotal = fSubtotal - fDiscount, nTotal = nSubtotal - nDiscount;
-  const fCash = Math.round(cash * fTotal / (fTotal + nTotal));
+  const fCash = cash ? Math.round(cash * fTotal / (fTotal + nTotal)) : 0;
   return { feasterville: { subtotal: fSubtotal, discount: fDiscount, total: fTotal, cash: fCash, card: fTotal - fCash }, noshville: { subtotal: nSubtotal, discount: nDiscount, total: nTotal, cash: cash - fCash, card: nTotal - (cash - fCash) } };
 }
 
@@ -41,9 +44,13 @@ Deno.serve(async (req) => {
     const body = await req.json();
     const db = createClient(N_URL, Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!);
     if (body.action === "catalog") {
-      const { data, error } = await db.from("products").select("id,sku,name,brand,pack_size,category_id,selling_price,cost_price,stock_qty,track_stock,is_active,sellable_active").eq("is_active", true).eq("sellable_active", true).order("name");
+      const catalog = db.from("products").select("id,sku,name,brand,pack_size,category_id,selling_price,cost_price,stock_qty,track_stock,is_active,sellable_active");
+      const { data, error } = await (body.manual_vouchers === true
+        ? catalog.or("and(is_active.eq.true,sellable_active.eq.true),sku.in.(" + voucherSkus.join(",") + ")")
+        : catalog.eq("is_active", true).eq("sellable_active", true)).order("name");
       if (error) throw error;
-      return json({ products: data || [] });
+      return json({ products: (data || []).filter(p => body.manual_vouchers !== true || p.sku !== "NS051")
+        .map(p => ({ ...p, manual_voucher: voucherSkus.includes(p.sku) })) });
     }
     if (body.action === "checkout") {
       if (!/^[0-9a-f-]{36}$/i.test(String(body.checkout_id || ""))) throw new Error("Invalid checkout reference");
@@ -56,12 +63,29 @@ Deno.serve(async (req) => {
       let fSubtotal = 0;
       for (const item of fItems) { const p = fm.get(String(item.code || "")); const q = Number(item.qty); if (!p || !Number.isFinite(q) || q <= 0 || Math.round(q * 1000) !== q * 1000) throw new Error("Invalid Feasterville item"); fSubtotal += cents(q * Number(p.price)); }
       const nIds = [...new Set(nItems.map((x: any) => String(x.product_id || "")))].filter(Boolean);
-      const { data: nProducts, error: nError } = nIds.length ? await db.from("products").select("id,name,selling_price,is_active,sellable_active").in("id", nIds) : { data: [], error: null };
+      const { data: nProducts, error: nError } = nIds.length ? await db.from("products").select("id,sku,name,selling_price,is_active,sellable_active").in("id", nIds) : { data: [], error: null };
       if (nError) throw nError;
       const nm = new Map((nProducts || []).map((p: any) => [p.id, p]));
-      let nSubtotal = 0;
-      for (const item of nItems) { const p = nm.get(String(item.product_id || "")); const q = Number(item.qty); if (!p || !p.is_active || !p.sellable_active || !Number.isFinite(q) || q <= 0 || Math.round(q * 1000) !== q * 1000) throw new Error("Invalid Noshville item"); nSubtotal += cents(q * Number(p.selling_price)); }
-      const a = allocation(fSubtotal, nSubtotal, cents(body.discount || 0), cents(body.cash || 0), cents(body.card || 0));
+      let nSubtotal = 0, nDiscountable = 0;
+      const nPostingItems = [];
+      for (const item of nItems) {
+        const productId = String(item.product_id || ""), p = nm.get(productId), qty = Number(item.qty);
+        if (!p || !Number.isFinite(qty) || qty <= 0 || qty > 100000 || Math.round(qty * 1000) !== qty * 1000) throw new Error("Invalid Noshville item");
+        if (voucherSkus.includes(String(p.sku))) {
+          const face = item.voucher_cents, reference = String(item.machine_reference ?? "").trim();
+          if (qty !== 1 || !Number.isSafeInteger(face) || face < 1 || face > 99999999999) throw new Error("Enter a valid iKhokha voucher amount");
+          if (reference && !/^[a-zA-Z0-9 _./:-]{1,64}$/.test(reference)) throw new Error("Invalid iKhokha transaction reference");
+          nSubtotal += face + Math.round(face / 10);
+          nPostingItems.push({ product_id: productId, qty, voucher_cents: face, machine_reference: reference || null });
+        } else {
+          if (!p.is_active || !p.sellable_active || item.voucher_cents != null || item.machine_reference != null) throw new Error("Invalid Noshville item");
+          const line = cents(qty * Number(p.selling_price));
+          nSubtotal += line;
+          nDiscountable += line;
+          nPostingItems.push({ product_id: productId, qty });
+        }
+      }
+      const a = allocation(fSubtotal, nSubtotal, cents(body.discount || 0), cents(body.cash || 0), cents(body.card || 0), nDiscountable);
       let fResult: unknown = null, nResult: unknown = null;
       const cashier = String(who.profile.display_name || who.user.email || "Birch Acres POS");
       if (fItems.length) {
@@ -70,7 +94,7 @@ Deno.serve(async (req) => {
         fResult = await fr.json();
       }
       if (nItems.length) {
-        const { data, error } = await db.rpc("birch_noshville_post_external_sale", { p_checkout_id: body.checkout_id, p_feasterville_user_id: who.user.id, p_cashier_name: cashier, p_discount: money(a.noshville.discount), p_cash_amount: money(a.noshville.cash), p_card_amount: money(a.noshville.card), p_items: nItems.map((x: any) => ({ product_id: String(x.product_id), qty: Number(x.qty) })) });
+        const { data, error } = await db.rpc("birch_noshville_post_external_sale", { p_checkout_id: body.checkout_id, p_feasterville_user_id: who.user.id, p_cashier_name: cashier, p_discount: money(a.noshville.discount), p_cash_amount: money(a.noshville.cash), p_card_amount: money(a.noshville.card), p_items: nPostingItems });
         if (error) throw error;
         nResult = data;
       }
