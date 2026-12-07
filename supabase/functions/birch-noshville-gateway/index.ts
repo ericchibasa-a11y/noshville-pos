@@ -8,8 +8,9 @@ const cors = { "Access-Control-Allow-Origin": "*", "Access-Control-Allow-Headers
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { ...cors, "Content-Type": "application/json" } });
 const cents = (n: unknown) => { const v = Math.round(Number(n) * 100); if (!Number.isSafeInteger(v) || v < 0) throw new Error("Invalid amount"); return v; };
 const money = (c: number) => c / 100;
-const voucherSkus = ["IK-ELECTRICITY", "IK-BET-VOUCHER", "IK-OTHER-VOUCHER"];
-const fixedAirtimeSku = /^VOD-AIR-[0-9]+$/;
+const sharedVoucherSkus = ["IK-ELECTRICITY", "IK-BET-VOUCHER", "IK-OTHER-VOUCHER"];
+const voucherSkus = [...sharedVoucherSkus, "NS050", "NS051"];
+const fixedPrepaidSku = /^(VOD-AIR|VOD-DAT|MTN-DAT)-[0-9]+[A-Z]*$/;
 
 async function birchUser(req: Request) {
   const token = req.headers.get("authorization") || "";
@@ -47,12 +48,13 @@ Deno.serve(async (req) => {
     if (body.action === "catalog") {
       const catalog = db.from("products").select("id,sku,name,brand,pack_size,category_id,selling_price,cost_price,stock_qty,track_stock,is_active,sellable_active");
       const { data, error } = await (body.manual_vouchers === true
-        ? catalog.or("and(is_active.eq.true,sellable_active.eq.true),sku.in.(" + voucherSkus.join(",") + ")")
+        ? catalog.or("and(is_active.eq.true,sellable_active.eq.true),sku.in.(" + sharedVoucherSkus.join(",") + ")")
         : catalog.eq("is_active", true).eq("sellable_active", true)).order("name");
       if (error) throw error;
       return json({ products: (data || []).filter(p => body.manual_vouchers !== true || p.sku !== "NS051")
         .map(p => ({ ...p, manual_voucher: voucherSkus.includes(p.sku),
-          airtime_face_cents: fixedAirtimeSku.test(String(p.sku)) ? cents(p.selling_price) : null })) });
+          data_bundle: /^(VOD|MTN)-DAT-/.test(String(p.sku)),
+          prepaid_face_cents: fixedPrepaidSku.test(String(p.sku)) ? cents(p.selling_price) : null })) });
     }
     if (body.action === "checkout") {
       if (!/^[0-9a-f-]{36}$/i.test(String(body.checkout_id || ""))) throw new Error("Invalid checkout reference");
@@ -73,11 +75,11 @@ Deno.serve(async (req) => {
       for (const item of nItems) {
         const productId = String(item.product_id || ""), p = nm.get(productId), qty = Number(item.qty);
         if (!p || !Number.isFinite(qty) || qty <= 0 || qty > 100000 || Math.round(qty * 1000) !== qty * 1000) throw new Error("Invalid Noshville item");
-        const fixedAirtime = fixedAirtimeSku.test(String(p.sku));
-        if (voucherSkus.includes(String(p.sku)) || fixedAirtime) {
+        const fixedPrepaid = fixedPrepaidSku.test(String(p.sku));
+        if (voucherSkus.includes(String(p.sku)) || fixedPrepaid) {
           const face = item.voucher_cents, reference = String(item.machine_reference ?? "").trim();
-          if (fixedAirtime && (!p.is_active || !p.sellable_active || p.track_stock)) throw new Error("Airtime voucher is unavailable");
-          if (fixedAirtime && face !== cents(p.selling_price)) throw new Error("The airtime amount has changed. Refresh the POS and select the voucher again.");
+          if ((fixedPrepaid || p.sku==="NS050" || p.sku==="NS051") && (!p.is_active || !p.sellable_active || p.track_stock)) throw new Error("This prepaid product is unavailable");
+          if (fixedPrepaid && face !== cents(p.selling_price)) throw new Error("The prepaid amount has changed. Refresh the POS and select the voucher again.");
           if (qty !== 1 || !Number.isSafeInteger(face) || face < 1 || face > 99999999999) throw new Error("Enter a valid iKhokha voucher amount");
           if (!reference) throw new Error("Enter the iKhokha receipt number for each voucher");
           if (!/^[a-zA-Z0-9 _./:-]{1,64}$/.test(reference) || !/[a-zA-Z0-9]/.test(reference)) throw new Error("Invalid iKhokha receipt number");
