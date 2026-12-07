@@ -8,6 +8,11 @@ const cors = { "Access-Control-Allow-Origin": "*", "Access-Control-Allow-Headers
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { ...cors, "Content-Type": "application/json" } });
 const cents = (n: unknown) => { const v = Math.round(Number(n) * 100); if (!Number.isSafeInteger(v) || v < 0) throw new Error("Invalid amount"); return v; };
 const money = (c: number) => c / 100;
+function prepaidFeeCents(face: number) {
+  if (face >= 5000 && face < 10000) return 500;
+  if (face >= 10000 && face < 20000) return 1000;
+  return Math.round(face / 10);
+}
 const sharedVoucherSkus = ["IK-ELECTRICITY", "IK-BET-VOUCHER", "IK-OTHER-VOUCHER"];
 const voucherSkus = [...sharedVoucherSkus, "NS050", "NS051"];
 const fixedPrepaidSku = /^(VOD-AIR|VOD-DAT|MTN-DAT)-[0-9]+[A-Z]*$/;
@@ -83,7 +88,7 @@ Deno.serve(async (req) => {
           if (qty !== 1 || !Number.isSafeInteger(face) || face < 1 || face > 99999999999) throw new Error("Enter a valid iKhokha voucher amount");
           if (!reference) throw new Error("Enter the iKhokha receipt number for each voucher");
           if (!/^[a-zA-Z0-9 _./:-]{1,64}$/.test(reference) || !/[a-zA-Z0-9]/.test(reference)) throw new Error("Invalid iKhokha receipt number");
-          nSubtotal += face + Math.round(face / 10);
+          nSubtotal += face + prepaidFeeCents(face);
           nPostingItems.push({ product_id: productId, qty, voucher_cents: face, machine_reference: reference });
         } else {
           if (!p.is_active || !p.sellable_active || item.voucher_cents != null || item.machine_reference != null) throw new Error("Invalid Noshville item");
