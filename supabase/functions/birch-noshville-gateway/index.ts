@@ -1,0 +1,92 @@
+import "jsr:@supabase/functions-js/edge-runtime.d.ts";
+import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
+
+const F_URL = "https://sflyjcgbxbcwspfuzone.supabase.co";
+const F_KEY = "sb_publishable_iASq-tni6KYrFK0R2S35zA_mpwt4MqM";
+const N_URL = "https://gknaqtvkqjwqwkovmajg.supabase.co";
+const cors = { "Access-Control-Allow-Origin": "*", "Access-Control-Allow-Headers": "authorization, apikey, content-type", "Access-Control-Allow-Methods": "POST, OPTIONS" };
+const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { ...cors, "Content-Type": "application/json" } });
+const cents = (n: unknown) => { const v = Math.round(Number(n) * 100); if (!Number.isSafeInteger(v) || v < 0) throw new Error("Invalid amount"); return v; };
+const money = (c: number) => c / 100;
+
+async function birchUser(req: Request) {
+  const token = req.headers.get("authorization") || "";
+  if (!token.startsWith("Bearer ")) throw new Error("Feasterville sign-in is required");
+  const h = { apikey: F_KEY, authorization: token };
+  const userRes = await fetch(`${F_URL}/auth/v1/user`, { headers: h });
+  if (!userRes.ok) throw new Error("Feasterville session is invalid");
+  const user = await userRes.json();
+  const pr = await fetch(`${F_URL}/rest/v1/pos_profiles?user_id=eq.${encodeURIComponent(user.id)}&select=user_id,display_name,role,store_code,active`, { headers: h });
+  if (!pr.ok) throw new Error("Could not verify POS access");
+  const profile = (await pr.json())[0];
+  if (!profile?.active || (profile.role !== "manager" && profile.store_code !== "BIRCH_ACRES")) throw new Error("Birch Acres access is required");
+  return { token, user, profile, headers: h };
+}
+
+function allocation(fSubtotal: number, nSubtotal: number, discount: number, cash: number, card: number) {
+  const subtotal = fSubtotal + nSubtotal;
+  if (!subtotal) throw new Error("Basket is empty");
+  if (discount > subtotal || cash + card !== subtotal - discount) throw new Error("Discount or tender does not balance");
+  const fDiscount = Math.round(discount * fSubtotal / subtotal), nDiscount = discount - fDiscount;
+  const fTotal = fSubtotal - fDiscount, nTotal = nSubtotal - nDiscount;
+  const fCash = Math.round(cash * fTotal / (fTotal + nTotal));
+  return { feasterville: { subtotal: fSubtotal, discount: fDiscount, total: fTotal, cash: fCash, card: fTotal - fCash }, noshville: { subtotal: nSubtotal, discount: nDiscount, total: nTotal, cash: cash - fCash, card: nTotal - (cash - fCash) } };
+}
+
+Deno.serve(async (req) => {
+  if (req.method === "OPTIONS") return new Response("ok", { headers: cors });
+  if (req.method !== "POST") return json({ error: "POST required" }, 405);
+  try {
+    const who = await birchUser(req);
+    const body = await req.json();
+    const db = createClient(N_URL, Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!);
+    if (body.action === "catalog") {
+      const { data, error } = await db.from("products").select("id,sku,name,brand,pack_size,category_id,selling_price,cost_price,stock_qty,track_stock,is_active,sellable_active").eq("is_active", true).eq("sellable_active", true).order("name");
+      if (error) throw error;
+      return json({ products: data || [] });
+    }
+    if (body.action === "checkout") {
+      if (!/^[0-9a-f-]{36}$/i.test(String(body.checkout_id || ""))) throw new Error("Invalid checkout reference");
+      const fItems = Array.isArray(body.feasterville_items) ? body.feasterville_items : [];
+      const nItems = Array.isArray(body.noshville_items) ? body.noshville_items : [];
+      if (!fItems.length && !nItems.length) throw new Error("Basket is empty");
+      const fCodes = [...new Set(fItems.map((x: any) => String(x.code || "")))].filter(Boolean);
+      const fProducts = fCodes.length ? await fetch(`${F_URL}/rest/v1/pos_store_products?store_code=eq.BIRCH_ACRES&active=eq.true&code=in.(${fCodes.map(encodeURIComponent).join(",")})&select=code,name,category,price`, { headers: who.headers }).then(async r => { if (!r.ok) throw new Error("Could not validate Feasterville basket"); return r.json(); }) : [];
+      const fm = new Map(fProducts.map((p: any) => [p.code, p]));
+      let fSubtotal = 0;
+      for (const item of fItems) { const p = fm.get(String(item.code || "")); const q = Number(item.qty); if (!p || !Number.isFinite(q) || q <= 0 || Math.round(q * 1000) !== q * 1000) throw new Error("Invalid Feasterville item"); fSubtotal += cents(q * Number(p.price)); }
+      const nIds = [...new Set(nItems.map((x: any) => String(x.product_id || "")))].filter(Boolean);
+      const { data: nProducts, error: nError } = nIds.length ? await db.from("products").select("id,name,selling_price,is_active,sellable_active").in("id", nIds) : { data: [], error: null };
+      if (nError) throw nError;
+      const nm = new Map((nProducts || []).map((p: any) => [p.id, p]));
+      let nSubtotal = 0;
+      for (const item of nItems) { const p = nm.get(String(item.product_id || "")); const q = Number(item.qty); if (!p || !p.is_active || !p.sellable_active || !Number.isFinite(q) || q <= 0 || Math.round(q * 1000) !== q * 1000) throw new Error("Invalid Noshville item"); nSubtotal += cents(q * Number(p.selling_price)); }
+      const a = allocation(fSubtotal, nSubtotal, cents(body.discount || 0), cents(body.cash || 0), cents(body.card || 0));
+      let fResult: unknown = null, nResult: unknown = null;
+      const cashier = String(who.profile.display_name || who.user.email || "Birch Acres POS");
+      if (fItems.length) {
+        const fr = await fetch(`${F_URL}/rest/v1/rpc/birch_noshville_post_feasterville_sale`, { method: "POST", headers: { ...who.headers, "Content-Type": "application/json" }, body: JSON.stringify({ p_checkout_id: body.checkout_id, p_order_type: body.order_type || "Take Away", p_discount: money(a.feasterville.discount), p_cash_amount: money(a.feasterville.cash), p_card_amount: money(a.feasterville.card), p_cashier: cashier, p_items: fItems.map((x: any) => ({ code: String(x.code), qty: Number(x.qty) })) }) });
+        if (!fr.ok) throw new Error((await fr.json()).message || "Feasterville sale could not be posted");
+        fResult = await fr.json();
+      }
+      if (nItems.length) {
+        const { data, error } = await db.rpc("birch_noshville_post_external_sale", { p_checkout_id: body.checkout_id, p_feasterville_user_id: who.user.id, p_cashier_name: cashier, p_discount: money(a.noshville.discount), p_cash_amount: money(a.noshville.cash), p_card_amount: money(a.noshville.card), p_items: nItems.map((x: any) => ({ product_id: String(x.product_id), qty: Number(x.qty) })) });
+        if (error) throw error;
+        nResult = data;
+      }
+      return json({ checkout_id: body.checkout_id, allocation: { feasterville: Object.fromEntries(Object.entries(a.feasterville).map(([k,v]) => [k,money(v)])), noshville: Object.fromEntries(Object.entries(a.noshville).map(([k,v]) => [k,money(v)])) }, feasterville_sale: fResult, noshville_sale: nResult });
+    }
+    if (body.action === "cashup") {
+      const date = String(body.cashup_date || ""); if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) throw new Error("Cash-up date is required");
+      const fRows = await fetch(`${F_URL}/rest/v1/birch_noshville_feasterville_posts?sale_date=eq.${date}&select=cash_amount,card_amount,total`, { headers: who.headers }).then(async r => { if (!r.ok) throw new Error("Could not load Feasterville cash-up data"); return r.json(); });
+      const { data: nRows, error } = await db.from("birch_noshville_external_sales").select("cash_amount,card_amount,total").eq("sale_date", date); if (error) throw error;
+      const sum = (rows: any[], key: string) => rows.reduce((s, r) => s + cents(r[key] || 0), 0);
+      const fCash=sum(fRows,"cash_amount"),fCard=sum(fRows,"card_amount"),nCash=sum(nRows||[],"cash_amount"),nCard=sum(nRows||[],"card_amount"), opening=cents(body.opening_float||0), actual=cents(body.actual_cash);
+      const expected=opening+fCash+nCash;
+      const payload={cashup_date:date,cashier_name:String(who.profile.display_name||who.user.email||"Birch Acres POS"),opening_float:money(opening),feasterville_cash:money(fCash),feasterville_card:money(fCard),noshville_cash:money(nCash),noshville_card:money(nCard),expected_cash:money(expected),actual_cash:money(actual),variance:money(actual-expected),notes:body.notes||null,closed_by_feasterville_user_id:who.user.id};
+      const { data, error: saveError } = await db.from("birch_noshville_cashups").upsert(payload,{onConflict:"cashup_date"}).select().single(); if(saveError)throw saveError;
+      return json({ cashup:data });
+    }
+    throw new Error("Unsupported action");
+  } catch (e) { return json({ error: e instanceof Error ? e.message : "Request failed" }, 400); }
+});
