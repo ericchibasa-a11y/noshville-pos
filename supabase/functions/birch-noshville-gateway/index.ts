@@ -43,6 +43,61 @@ function allocation(fSubtotal: number, nSubtotal: number, discount: number, cash
   return { feasterville: { subtotal: fSubtotal, discount: fDiscount, total: fTotal, cash: fCash, card: fTotal - fCash }, noshville: { subtotal: nSubtotal, discount: nDiscount, total: nTotal, cash: cash - fCash, card: nTotal - (cash - fCash) } };
 }
 
+async function noshvilleTender(db: ReturnType<typeof createClient>, from: string, to: string) {
+  const nextDay = new Date(Date.parse(to) + 86400000).toISOString().slice(0, 10);
+  const dateFormat = new Intl.DateTimeFormat("en-CA", { timeZone: "Africa/Johannesburg", year: "numeric", month: "2-digit", day: "2-digit" });
+  const pageSize = 500;
+  const days: Record<string, Record<string, { cash: number; card: number; other: number }>> = {};
+  for (let offset = 0; ; offset += pageSize) {
+    const { data, error } = await db.from("sales")
+      .select("sale_date,payment_method,total_amount,shared:birch_noshville_external_sales(cash_amount,card_amount)")
+      .eq("status", "completed")
+      .gte("sale_date", from + "T00:00:00+02:00")
+      .lt("sale_date", nextDay + "T00:00:00+02:00")
+      .order("sale_date").order("id").range(offset, offset + pageSize - 1);
+    if (error) throw new Error("Could not load Noshville sales");
+    for (const sale of data) {
+      const day = days[dateFormat.format(new Date(sale.sale_date))] ??= {};
+      const shared = Array.isArray(sale.shared) ? sale.shared[0] : sale.shared;
+      const tender = day[shared ? "shared" : "standalone"] ??= { cash: 0, card: 0, other: 0 };
+      if (shared) {
+        tender.cash += cents(shared.cash_amount);
+        tender.card += cents(shared.card_amount);
+      } else {
+        const method = sale.payment_method === "cash" || sale.payment_method === "card" ? sale.payment_method : "other";
+        tender[method] += cents(sale.total_amount);
+      }
+    }
+    if (data.length < pageSize) break;
+  }
+  return days;
+}
+
+async function feastervilleTender(date: string, headers: HeadersInit) {
+  const totals = { cash: 0, card: 0, mrd: 0, uber: 0, other: 0, total: 0, count: 0 };
+  const pageSize = 500;
+  for (let offset = 0; ; offset += pageSize) {
+    const response = await fetch(`${F_URL}/rest/v1/pos_sales?store_code=eq.BIRCH_ACRES&sale_date=eq.${date}&select=id,payment,total,cash_amount,card_amount&order=id&limit=${pageSize}&offset=${offset}`, { headers });
+    if (!response.ok) throw new Error("Could not load Feasterville cash-up sales");
+    const rows = await response.json();
+    for (const row of rows) {
+      const amount = cents(row.total), method = String(row.payment || "").toLowerCase().replace(/[^a-z0-9]/g, "");
+      if (method === "cashcard") {
+        const cash = cents(row.cash_amount), card = cents(row.card_amount);
+        if (cash + card !== amount) throw new Error("A Feasterville split payment does not balance");
+        totals.cash += cash;
+        totals.card += card;
+      } else {
+        const bucket = method === "cash" || method === "card" ? method : method === "mrd" || method === "mrdfood" ? "mrd" : method === "ubereats" ? "uber" : "other";
+        totals[bucket] += amount;
+      }
+      totals.total += amount;
+      totals.count++;
+    }
+    if (rows.length < pageSize) return totals;
+  }
+}
+
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: cors });
   if (req.method !== "POST") return json({ error: "POST required" }, 405);
@@ -133,36 +188,11 @@ Deno.serve(async (req) => {
       const validDate = (value: string) => /^\d{4}-\d{2}-\d{2}$/.test(value)
         && Number.isFinite(Date.parse(value)) && new Date(value).toISOString().slice(0, 10) === value;
       if (!validDate(from) || !validDate(to) || from > to) return json({ error: "Invalid date range" }, 400);
-      const nextDay = new Date(Date.parse(to) + 86400000).toISOString().slice(0, 10);
-      const dateFormat = new Intl.DateTimeFormat("en-CA", { timeZone: "Africa/Johannesburg", year: "numeric", month: "2-digit", day: "2-digit" });
-      const pageSize = 500;
-      const days: Record<string, Record<string, { cash: number; card: number; other: number }>> = {};
+      const days = await noshvilleTender(db, from, to), pageSize = 500;
       const cashups = [];
       for (let offset = 0; ; offset += pageSize) {
-        const { data, error } = await db.from("sales")
-          .select("sale_date,payment_method,total_amount,shared:birch_noshville_external_sales(cash_amount,card_amount)")
-          .eq("status", "completed")
-          .gte("sale_date", from + "T00:00:00+02:00")
-          .lt("sale_date", nextDay + "T00:00:00+02:00")
-          .order("sale_date").order("id").range(offset, offset + pageSize - 1);
-        if (error) throw new Error("Could not load Noshville sales");
-        for (const sale of data) {
-          const day = days[dateFormat.format(new Date(sale.sale_date))] ??= {};
-          const shared = Array.isArray(sale.shared) ? sale.shared[0] : sale.shared;
-          const tender = day[shared ? "shared" : "standalone"] ??= { cash: 0, card: 0, other: 0 };
-          if (shared) {
-            tender.cash += cents(shared.cash_amount);
-            tender.card += cents(shared.card_amount);
-          } else {
-            const method = sale.payment_method === "cash" || sale.payment_method === "card" ? sale.payment_method : "other";
-            tender[method] += cents(sale.total_amount);
-          }
-        }
-        if (data.length < pageSize) break;
-      }
-      for (let offset = 0; ; offset += pageSize) {
         const { data, error } = await db.from("birch_noshville_cashups")
-          .select("cashup_date,cashier_name,opening_float,feasterville_cash,feasterville_card,expected_cash,actual_cash,variance,closed_at,notes")
+          .select("cashup_date,cashier_name,opening_float,feasterville_cash,feasterville_card,noshville_cash,noshville_card,expected_cash,actual_cash,variance,closed_at,notes,tender_breakdown")
           .gte("cashup_date", from).lte("cashup_date", to)
           .order("cashup_date").range(offset, offset + pageSize - 1);
         if (error) throw new Error("Could not load combined cash-ups");
@@ -171,14 +201,28 @@ Deno.serve(async (req) => {
       }
       return json({ days, cashups });
     }
-    if (body.action === "cashup") {
-      const date = String(body.cashup_date || ""); if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) throw new Error("Cash-up date is required");
-      const fRows = await fetch(`${F_URL}/rest/v1/birch_noshville_feasterville_posts?sale_date=eq.${date}&select=cash_amount,card_amount,total`, { headers: who.headers }).then(async r => { if (!r.ok) throw new Error("Could not load Feasterville cash-up data"); return r.json(); });
-      const { data: nRows, error } = await db.from("birch_noshville_external_sales").select("cash_amount,card_amount,total").eq("sale_date", date); if (error) throw error;
-      const sum = (rows: any[], key: string) => rows.reduce((s, r) => s + cents(r[key] || 0), 0);
-      const fCash=sum(fRows,"cash_amount"),fCard=sum(fRows,"card_amount"),nCash=sum(nRows||[],"cash_amount"),nCard=sum(nRows||[],"card_amount"), opening=cents(body.opening_float||0), actual=cents(body.actual_cash);
-      const expected=opening+fCash+nCash;
-      const payload={cashup_date:date,cashier_name:String(who.profile.display_name||who.user.email||"Birch Acres POS"),opening_float:money(opening),feasterville_cash:money(fCash),feasterville_card:money(fCard),noshville_cash:money(nCash),noshville_card:money(nCard),expected_cash:money(expected),actual_cash:money(actual),variance:money(actual-expected),notes:body.notes||null,closed_by_feasterville_user_id:who.user.id};
+    if (body.action === "cashup" || body.action === "cashup_preview") {
+      if (body.action === "cashup_preview" && who.profile.role !== "manager") return json({ error: "Manager access is required" }, 403);
+      if (who.profile.role !== "manager" && who.profile.role !== "salesperson") return json({ error: "Cash-up access is required" }, 403);
+      const date = String(body.cashup_date || "");
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || !Number.isFinite(Date.parse(date)) || new Date(date).toISOString().slice(0, 10) !== date) throw new Error("Cash-up date is required");
+      const [feasterville, checked] = await Promise.all([feastervilleTender(date, who.headers), noshvilleTender(db, date, date)]);
+      const noshville = checked[date] || {};
+      const nCash = (noshville.shared?.cash || 0) + (noshville.standalone?.cash || 0);
+      const nCard = (noshville.shared?.card || 0) + (noshville.standalone?.card || 0);
+      const nOther = (noshville.shared?.other || 0) + (noshville.standalone?.other || 0);
+      if (body.action === "cashup_preview") {
+        return json({ totals: { ...Object.fromEntries(Object.entries(feasterville).map(([key,value]) => [key,key==="count"?value:money(value)])),
+          noshville_cash:money(nCash),noshville_card:money(nCard),noshville_other:money(nOther) } });
+      }
+      if (body.actual_cash == null || body.actual_cash === "") throw new Error("Enter the actual cash counted");
+      const opening = cents(body.opening_float || 0), actual = cents(body.actual_cash), expenses = cents(body.cash_expenses || 0);
+      const expected = opening + feasterville.cash + nCash - expenses;
+      const payload = { cashup_date:date,cashier_name:String(who.profile.display_name||who.user.email||"Birch Acres POS"),
+        opening_float:money(opening),feasterville_cash:money(feasterville.cash),feasterville_card:money(feasterville.card),
+        noshville_cash:money(nCash),noshville_card:money(nCard),expected_cash:money(expected),actual_cash:money(actual),
+        variance:money(actual-expected),notes:body.notes||null,closed_by_feasterville_user_id:who.user.id,closed_at:new Date().toISOString(),
+        tender_breakdown:{ feasterville,noshville,cash_expenses:money(expenses) } };
       if (who.profile.role !== "manager") {
         const { error: saveError } = await db.from("birch_noshville_cashups").insert(payload);
         if (saveError?.code === "23505") return json({ error: "This day is already closed. Ask a manager if a correction is needed." }, 409);
