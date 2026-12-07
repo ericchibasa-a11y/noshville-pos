@@ -142,6 +142,12 @@ Deno.serve(async (req) => {
       const fCash=sum(fRows,"cash_amount"),fCard=sum(fRows,"card_amount"),nCash=sum(nRows||[],"cash_amount"),nCard=sum(nRows||[],"card_amount"), opening=cents(body.opening_float||0), actual=cents(body.actual_cash);
       const expected=opening+fCash+nCash;
       const payload={cashup_date:date,cashier_name:String(who.profile.display_name||who.user.email||"Birch Acres POS"),opening_float:money(opening),feasterville_cash:money(fCash),feasterville_card:money(fCard),noshville_cash:money(nCash),noshville_card:money(nCard),expected_cash:money(expected),actual_cash:money(actual),variance:money(actual-expected),notes:body.notes||null,closed_by_feasterville_user_id:who.user.id};
+      if (who.profile.role !== "manager") {
+        const { error: saveError } = await db.from("birch_noshville_cashups").insert(payload);
+        if (saveError?.code === "23505") return json({ error: "This day is already closed. Ask a manager if a correction is needed." }, 409);
+        if (saveError) throw new Error("Could not save the cash-up");
+        return json({ submitted: true });
+      }
       const { data, error: saveError } = await db.from("birch_noshville_cashups").upsert(payload,{onConflict:"cashup_date"}).select().single(); if(saveError)throw saveError;
       return json({ cashup:data });
     }
