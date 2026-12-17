@@ -94,7 +94,7 @@ function renderProductGrid() {
       <div class="product-card-top">${code}${badge}</div>
       <strong class="product-name">${p.name}</strong>
       <div class="product-detail">${detail||'&nbsp;'}</div>
-      <div class="price">${money(p.selling_price)}</div>
+      <div class="price">${isManualProduce(p)?'Enter price':money(p.selling_price)}</div>
       <div class="stock">Stock: ${stock.toFixed(3)}</div>
     </div>`;
   }).join('') || '<div class="empty-products">No products found in this category.</div>';
@@ -113,12 +113,22 @@ function updateTenderChange() {
 
 function availableStock(p) { const parent=p.stock_parent_product_id ? products.find(x=>x.id===p.stock_parent_product_id) : p; return Number(parent?.stock_qty||0); }
 function sharedCartQty(p,excludeId=null) { const root=p.stock_parent_product_id||p.id; return cart.filter(x=>x.id!==excludeId&&(x.stock_parent_product_id||x.id)===root).reduce((n,x)=>n+Number(x.qty),0); }
+const manualProduceSkus = new Set(['FRU002L','FRU002P','FRU004L','FRU004P','FRU001L','FRU001P','VEG004P','VEG004L','VEG005L','VEG005P','FRU003L','FRU003P','VEG006P','VEG006L']);
+function isManualProduce(p) { return manualProduceSkus.has(p.sku); }
 function addToCart(id) {
-  const p=products.find(x=>x.id===id); if(!p) return;
-  const existing=cart.find(x=>x.id===id);
-  const next=(existing?.qty||0)+1;
-  if(existing) existing.qty=next; else cart.push({...p,qty:1});
+  const p=products.find(x=>x.id===id); if(!p) return false;
+  let price=Number(p.selling_price);
+  if(isManualProduce(p)){
+    const entered=window.prompt(p.name+' — enter selling price per selected unit/pack (R):','');
+    if(entered===null)return false;
+    const value=entered.trim().replace(',','.');
+    if(!/^\d+(?:\.\d{1,2})?$/.test(value)||!Number.isFinite(Number(value))||Number(value)<=0){toast('Enter a valid price greater than zero.',true);return false;}
+    price=Number(value);
+  }
+  const existing=cart.find(x=>x.id===id&&(!isManualProduce(p)||Number(x.selling_price)===price));
+  if(existing) existing.qty+=1; else cart.push({...p,selling_price:price,qty:1});
   renderCart();
+  return true;
 }
 
 function cleanBarcode(value){ return String(value||'').trim(); }
@@ -135,7 +145,7 @@ function scanSaleBarcode(){
   if(!code) return;
   const p=productForBarcode(code);
   if(!p){ toast(`Barcode not found: ${code}`,true); input.select(); return; }
-  addToCart(p.id);
+  if(!addToCart(p.id))return;
   input.value='';
   input.focus();
   toast(`${p.name} added`);
@@ -200,6 +210,7 @@ function renderCart() {
 }
 async function completeSale() {
   if(!cart.length) return toast('Add items first',true);
+  if(cart.some(x=>isManualProduce(x)&&(!Number.isFinite(Number(x.selling_price))||Number(x.selling_price)<=0)))return toast('Enter a positive selling price for every manual-price product.',true);
   // Mandatory returnable bottle check for 1.25L and 300ml soft drinks.
   const returnable = cart.filter(x => /1[.,]25\\s*l|1250\\s*ml|300\\s*ml/i.test(String(x.name||'')) && /glass|bottle|coca-cola|sprite|fanta|stoney|sparletta/i.test(String(x.name||'')));
   if(returnable.length) {
