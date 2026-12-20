@@ -8,6 +8,8 @@
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
   <style>
     body{background:#f4f6f8}.dash-shell{max-width:1600px;margin:0 auto}.dash-head{background:linear-gradient(180deg,#071325,#0b1a31);color:#fff;padding:18px 22px}.dash-head-row{display:flex;justify-content:space-between;gap:16px;align-items:center;flex-wrap:wrap}.dash-head h1{margin:0;font-size:28px}.dash-head p{margin:5px 0 0;color:#d4deec}.dash-actions{display:flex;gap:8px;flex-wrap:wrap}.dash-actions a,.dash-actions button{background:#fff;color:#111827;text-decoration:none;border:1px solid #fff;border-radius:9px;padding:10px 14px;font-weight:800}.dash-main{padding:14px 16px 30px}.filter-card{background:#fff;border:1px solid #d9dee5;border-radius:10px;padding:12px;margin-bottom:12px}.filter-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:8px;align-items:end}.quick-ranges{display:flex;gap:7px;flex-wrap:wrap;margin-top:9px}.quick-ranges button{font-weight:800}.report-section{background:#fff;border:1px solid #d9dee5;border-radius:10px;padding:14px;margin-top:12px}.report-section h2{margin:0 0 10px;font-size:20px}.report-section h3{margin:18px 0 8px}.metric-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(155px,1fr));gap:9px}.metric{background:#fff;border:1px solid #d9dee5;border-radius:9px;padding:12px}.metric span{display:block;color:#6b7280;font-size:12px;font-weight:700}.metric strong{display:block;font-size:22px;margin-top:4px}.metric.good strong{color:#166534}.metric.bad strong{color:#991b1b}.two-col{display:grid;grid-template-columns:1fr 1fr;gap:12px}.pill{display:inline-block;padding:3px 8px;border-radius:999px;font-size:11px;font-weight:800}.pill.warn{background:#fff3cd;color:#8a5b00}.pill.danger{background:#fde2e1;color:#991b1b}.pill.ok{background:#dcfce7;color:#166534}.section-note{font-size:12px;color:#6b7280;margin-top:-4px;margin-bottom:9px}.dash-empty{padding:20px;color:#6b7280;text-align:center;border:1px dashed #cbd5e1;border-radius:8px}.loading{opacity:.6;pointer-events:none}.tab-nav{display:flex;gap:7px;flex-wrap:wrap;margin:10px 0}.tab-nav button{font-weight:800}.tab-nav button.active{background:#111827;color:#fff}.dash-view{display:none}.dash-view.active{display:block}.right{text-align:right}.nowrap{white-space:nowrap}@media(max-width:900px){.two-col{grid-template-columns:1fr}}@media print{.dash-actions,.filter-card,.tab-nav,#toast{display:none!important}.dash-head{background:#fff!important;color:#000;padding:0 0 12px}.dash-head p{color:#444}.dash-main{padding:0}.report-section{break-inside:avoid;border-color:#bbb}.dash-view{display:block!important}}
+    body[data-report-view="transactions"] #csvBtn{display:none}
+    @media print{body[data-report-view="transactions"] .dash-view:not(#view-transactions){display:none!important}body:not([data-report-view="transactions"]) #view-transactions{display:none!important}#view-transactions .transaction-actions{display:none!important}#view-transactions .report-section{break-inside:auto}#view-transactions .table-wrap{overflow:visible}#view-transactions th,#view-transactions td{white-space:normal;padding:4px;font-size:9pt}#view-transactions tr{break-inside:avoid}#view-transactions thead{display:table-header-group}}
   </style>
 </head>
 <body>
@@ -38,6 +40,7 @@
 
       <div class="tab-nav">
         <button class="active" data-view="overview">Overview</button>
+        <button data-view="transactions">Sales Transactions</button>
         <button data-view="sales">Sales & Products</button>
         <button data-view="inventory">Inventory</button>
         <button data-view="expenses">Expenses & P/L</button>
@@ -53,6 +56,17 @@
           <div class="report-section"><h2>Current Inventory Position</h2><div id="inventoryMetrics" class="metric-grid"></div></div>
         </div>
         <div class="report-section"><h2>Daily Sales & Profit</h2><div id="dailyTable" class="table-wrap"></div></div>
+      </section>
+
+      <section id="view-transactions" class="dash-view">
+        <div class="report-section"><h2>Daily Sales — Transaction Item Lines</h2>
+          <p id="transactionPeriod" class="section-note"></p>
+          <div class="quick-ranges transaction-actions"><button id="transactionPrint" disabled>Print / Save PDF</button><button id="transactionCsv" disabled>Export Transactions CSV</button></div>
+          <div id="transactionMetrics" class="metric-grid" style="margin-top:12px"></div>
+          <p class="section-note" style="margin-top:12px">Each row is one item line on a completed receipt, newest sale first. Item sales are before any order-level discount; total paid reflects receipt totals.</p>
+          <p id="transactionWarning" class="danger" role="status"></p>
+          <div id="transactionTable" class="table-wrap"></div>
+        </div>
       </section>
 
       <section id="view-sales" class="dash-view">
@@ -103,6 +117,6 @@
   </div>
 
   <script src="finance-core.js?v=20261011"></script>
-  <script src="management-dashboard.js?v=20261220-dashboard-fix"></script>
+  <script src="management-dashboard.js?v=20261220-transaction-lines"></script>
 </body>
 </html>
