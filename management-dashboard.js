@@ -61,11 +61,11 @@ async function loadDashboard(){
     const saleItemsQ=saleIds.length?await sb.from('sale_items').select('sale_id,product_id,description,quantity,unit_cost,unit_price,line_total,line_cost').in('sale_id',saleIds):{data:[]};
     const purchaseItemsQ=purchaseIds.length?await sb.from('purchase_items').select('purchase_id,product_id,quantity,unit_cost,line_total,products(name)').in('purchase_id',purchaseIds):{data:[]};
     if(saleItemsQ.error)throw saleItemsQ.error;if(purchaseItemsQ.error)throw purchaseItemsQ.error;
-    const [funds,assets,allFunds]=await Promise.all([allFinanceRows('fund_movements',from,to),allFinanceRows('business_assets'),allFinanceRows('fund_movements')]);
+    const [funds,assets,allFunds,sharedClosures]=await Promise.all([allFinanceRows('fund_movements',from,to),allFinanceRows('business_assets'),allFinanceRows('fund_movements'),pageRows(()=>sb.from('birch_noshville_cashups').select('cashup_date,closed_at').gte('cashup_date',from).lte('cashup_date',to).order('cashup_date'))]);
     // Resolve reversals using the full movement history, including originals outside the selected period.
     const originals=new Map(allFunds.map(row=>[row.id,row]));
     for(const row of funds)if(row.reversal_of)row.original=originals.get(row.reversal_of)||null;
-    renderAll({from,to,funds,assets,allFunds,sales,items:saleItemsQ.data||[],expenses,products,cashups,purchases,purchaseItems:purchaseItemsQ.data||[],moves});
+    renderAll({from,to,funds,assets,allFunds,sharedClosures,sales,items:saleItemsQ.data||[],expenses,products,cashups,purchases,purchaseItems:purchaseItemsQ.data||[],moves});
   }catch(e){console.error(e);toast('Dashboard could not load: '+e.message,true)}finally{setLoading(false)}
 }
 
@@ -113,9 +113,13 @@ function renderAll(d){
   $('fundMetrics').innerHTML=[metric('Registered Assets',activeAssets.length),metric('Asset Purchase Cost',money(activeAssets.reduce((s,a)=>s+num(a.purchase_cost),0))),metric('Asset Payments',money(ft.assetPayments)),metric('Owner Contributions',money(ft.ownerContributions)),metric('Owner Drawings',money(ft.ownerDrawings)),metric('Stock Payments',money(ft.stockPayments)),metric('Till Funds In',money(ft.tillIn)),metric('Till Funds Out',money(ft.tillOut)),metric('Bank Movements In',money(ft.bankIn)),metric('Bank Movements Out',money(ft.bankOut))].join('');
   $('dashAssets').innerHTML=table(['Purchased','Asset','Serial','Cost','Funding','Invoice','Location','Condition','Status'],d.assets.map(a=>[a.purchase_date,esc(a.asset_name),esc(a.serial_number||''),money(a.purchase_cost),esc(NoshvilleFinance.accounts[a.payment_source]),esc(a.invoice_reference||''),esc(a.location||''),esc(a.condition),cancelled.has(a.id)?'Payment reversed':'Registered']));
   $('dashFunds').innerHTML=table(['Date','Type','From','To','Amount','Description','Reference'],d.funds.map(r=>[r.movement_date,esc(NoshvilleFinance.labels[r.movement_type]),esc(NoshvilleFinance.accounts[r.from_account]),esc(NoshvilleFinance.accounts[r.to_account]),money(r.amount),esc(r.description),esc(r.reference||'')]));
-  const totalVariance=cashups.reduce((a,x)=>a+num(x.variance),0);$('cashupMetrics').innerHTML=[metric('Cash-Ups Closed',cashups.length),metric('Total Variance',money(totalVariance),Math.abs(totalVariance)>0.01?'bad':'good'),metric('Cash Sales',money(cashups.reduce((a,x)=>a+num(x.cash_sales),0))),metric('Actual Cash',money(cashups.reduce((a,x)=>a+num(x.actual_cash),0)))].join('');
+  const sharedClosures=d.sharedClosures.filter(c=>c.closed_at);
+  const sharedDates=new Set(sharedClosures.map(c=>c.cashup_date));
+  const legacyOnly=cashups.filter(c=>!sharedDates.has(c.cashup_date));
+  $('sharedCashupTable').innerHTML=table(['Date','Closed at (SAST)','Status'],sharedClosures.map(c=>[esc(c.cashup_date),esc(localDate(c.closed_at)+' '+timeFormatter.format(new Date(c.closed_at))),'<span class="pill ok">CLOSED VIA FEASTERVILLE</span>']));
+  const totalVariance=legacyOnly.reduce((a,x)=>a+num(x.variance),0);$('cashupMetrics').innerHTML=[metric('Closed Dates',new Set([...cashups.map(c=>c.cashup_date),...sharedDates]).size),metric('Shared Till Closures',sharedClosures.length),metric('Legacy Variance',money(totalVariance),Math.abs(totalVariance)>0.01?'bad':'good')].join('');
   $('cashupTable').innerHTML=table(['Date','Cash Sales','Card','EFT','Funds In','Funds Out','Expected','Actual','Variance'],cashups.map(x=>[x.cashup_date,money(x.cash_sales),money(x.card_sales),money(x.eft_sales),money(x.fund_cash_in),money(x.fund_cash_out),money(x.expected_cash),money(x.actual_cash),money(x.variance)]));
-  const closedDates=new Set(cashups.map(x=>x.cashup_date)),salesByDate={};sales.forEach(s=>{const day=localDate(s.sale_date);salesByDate[day]=(salesByDate[day]||0)+num(s.total_amount)});
+  const closedDates=new Set([...cashups.map(x=>x.cashup_date),...sharedDates]),salesByDate={};sales.forEach(s=>{const day=localDate(s.sale_date);salesByDate[day]=(salesByDate[day]||0)+num(s.total_amount)});
   const unclosed=Object.entries(salesByDate).filter(([day])=>!closedDates.has(day));$('unclosedTable').innerHTML=table(['Date','Sales','Status'],unclosed.map(([day,v])=>[day,money(v),'<span class="pill danger">UNCLOSED</span>']));
 
   const purchaseTotal=purchases.reduce((a,x)=>a+num(x.total_amount)+num(x.transport_cost),0);const receivedUnits=purchaseItems.reduce((a,x)=>a+num(x.quantity),0);

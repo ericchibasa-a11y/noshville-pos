@@ -452,22 +452,20 @@ async function loadExpenses() {
   const {data}=await sb.from('expenses').select('*').order('expense_date',{ascending:false}).limit(100);
   $('expensesTable').innerHTML=table(['Date','Category','Description','Amount','Payment'],(data||[]).map(x=>[x.expense_date,x.category,x.description||'',money(x.amount),x.payment_method]));
 }
+const cashupLocalDate=()=>{const p=Object.fromEntries(new Intl.DateTimeFormat('en-CA',{timeZone:'Africa/Johannesburg',year:'numeric',month:'2-digit',day:'2-digit'}).formatToParts(new Date()).map(x=>[x.type,x.value]));return p.year+'-'+p.month+'-'+p.day;};
 async function cashupPreview() {
-  const d=$('cDate').value||today();
-  const {data:sums,error}=await sb.rpc('finance_cashup_totals',{p_date:d});
-  if(error){$('cashupPreview').textContent='Cash-up totals could not load: '+error.message;throw error;}
-  const opening=+$('openingFloat').value||0;
-  const expected=NoshvilleFinance.expected(opening,sums.cash,sums.cashExp,sums.fundIn,sums.fundOut);
-  const raw=$('actualCash').value,actual=raw===''?null:Number(raw),variance=actual===null?null:actual-expected;
-  $('cashupPreview').innerHTML=[['Cash Sales',money(sums.cash)],['Card',money(sums.card)],['EFT',money(sums.eft)],['Cash Expenses',money(sums.cashExp)],['Till Funds In',money(sums.fundIn)],['Till Funds Out',money(sums.fundOut)],['Expected Cash',money(expected)],['Variance',actual===null?'—':money(variance)]].map(x=>`<div class="summary-card"><span>${x[0]}</span><strong>${x[1]}</strong></div>`).join('');
-  return {...sums,opening,expected,actual,variance};
-}
-async function saveCashup() {
-  let v;try{v=await cashupPreview()}catch(e){return toast(e.message,true)}const d=$('cDate').value||today();
-  if(v.actual===null||!Number.isFinite(v.actual)||v.actual<0||!Number.isFinite(v.opening)||v.opening<0) return toast('Enter actual cash counted before saving cash-up',true);
-  const payload={cashup_date:d,cashier_id:session.user.id,opening_float:v.opening,cash_sales:v.cash,card_sales:v.card,eft_sales:v.eft,other_sales:v.other,cash_expenses:v.cashExp,fund_cash_in:v.fundIn,fund_cash_out:v.fundOut,expected_cash:v.expected,actual_cash:v.actual,variance:v.variance,notes:$('cashupNotes').value||null,created_by:session.user.id};
-  const {error}=await sb.from('cashups').insert(payload);if(error)return toast(error.message,true);
-  toast('Cash-up saved'); await loadCashups();
+  const d=$('cDate').value||cashupLocalDate();
+  const out=$('cashupPreview');
+  out.textContent='Checking combined cash-up status…';
+  const {data,error}=await sb.from('birch_noshville_cashups').select('cashup_date,closed_at').eq('cashup_date',d).maybeSingle();
+  if(($('cDate').value||cashupLocalDate())!==d)return;
+  if(error){out.textContent='Unable to verify combined cash-up status. Check Feasterville POS; standalone cash-up is disabled.';throw error;}
+  if(data?.closed_at){
+    const at=new Date(data.closed_at).toLocaleString('en-ZA',{timeZone:'Africa/Johannesburg',hour12:false});
+    out.innerHTML='<div class="summary-card"><span>Combined Birch Acres cash-up</span><strong style="color:#166534">CLOSED</strong><p>Saved '+escapeHtml(at)+' (SAST). No further Noshville cash-up is required.</p></div>';
+  }else{
+    out.innerHTML='<div class="summary-card"><span>Combined Birch Acres cash-up</span><strong style="color:#92400e">NOT CLOSED</strong><p>Complete the single shared till cash-up in Feasterville POS. For older dates, see the legacy history below.</p></div>';
+  }
 }
 async function loadCashups() {
   const {data}=await sb.from('cashups').select('*').order('cashup_date',{ascending:false}).limit(50);
@@ -573,7 +571,7 @@ async function enterApp() {
   try{await loadProfile();await refreshBase();const financeTab=location.hash?.slice(1);if(profile.role==='manager'&&['accounting','banking','assets','funds'].includes(financeTab))showTab(financeTab);else setTimeout(()=>$('saleBarcode')?.focus(),100);}catch(e){toast(e.message,true)}
 }
 async function init() {
-  ['purchaseDate','eDate','cDate','reportFrom','reportTo'].forEach(id=>$(id).value=today());
+  ['purchaseDate','eDate','reportFrom','reportTo'].forEach(id=>$(id).value=today());$('cDate').value=cashupLocalDate();
   const {data:{session:s}}=await sb.auth.getSession(); session=s;
   if(session) await enterApp();
 }
@@ -599,5 +597,5 @@ if(savedPricingMargin>0&&savedPricingMargin<90)$('pricingTargetMargin').value=sa
 $('barcodeValue').addEventListener('keydown',e=>{if(e.key==='Enter'){e.preventDefault();linkBarcode();}});$('linkBarcodeBtn').onclick=linkBarcode;$('generateBarcodeBtn').onclick=generateBarcode;
 $('countProduct').onchange=updateCountPreview;$('countedQty').oninput=updateCountPreview;$('saveStockAdjustmentBtn').onclick=saveStockAdjustment;
 $('createStaffBtn').onclick=createStaff;
-const refreshCashup=()=>cashupPreview().catch(e=>toast(e.message,true));$('cDate').onchange=refreshCashup;$('openingFloat').oninput=refreshCashup;$('actualCash').oninput=refreshCashup;$('saveCashupBtn').onclick=saveCashup;$('refreshReportsBtn').onclick=loadReports;
+const refreshCashup=()=>cashupPreview().catch(e=>toast(e.message,true));$('cDate').onchange=refreshCashup;$('refreshCashupStatus').onclick=refreshCashup;$('refreshReportsBtn').onclick=loadReports;
 init();
