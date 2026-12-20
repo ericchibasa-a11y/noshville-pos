@@ -37,7 +37,7 @@ function applyRange(kind){
 }
 
 async function allFinanceRows(name,from,to){
- let out=[];for(let offset=0;;offset+=1000){let q=sb.from(name).select(name==='fund_movements'?'*,original:fund_movements!fund_movements_reversal_of_fkey(movement_type)':'*').order('id').range(offset,offset+999);if(from)q=q.gte('movement_date',from).lte('movement_date',to);const {data,error}=await q;if(error)throw error;out.push(...data);if(data.length<1000)return out;}
+ let out=[];for(let offset=0;;offset+=1000){let q=sb.from(name).select('*').order('id').range(offset,offset+999);if(from)q=q.gte('movement_date',from).lte('movement_date',to);const {data,error}=await q;if(error)throw error;out.push(...data);if(data.length<1000)return out;}
 }
 async function loadDashboard(){
   const from=$('fromDate').value||today(),to=$('toDate').value||today();
@@ -59,6 +59,9 @@ async function loadDashboard(){
     const purchaseItemsQ=purchaseIds.length?await sb.from('purchase_items').select('purchase_id,product_id,quantity,unit_cost,line_total,products(name)').in('purchase_id',purchaseIds):{data:[]};
     if(saleItemsQ.error)throw saleItemsQ.error;if(purchaseItemsQ.error)throw purchaseItemsQ.error;
     const [funds,assets,allFunds]=await Promise.all([allFinanceRows('fund_movements',from,to),allFinanceRows('business_assets'),allFinanceRows('fund_movements')]);
+    // Resolve reversals using the full movement history, including originals outside the selected period.
+    const originals=new Map(allFunds.map(row=>[row.id,row]));
+    for(const row of funds)if(row.reversal_of)row.original=originals.get(row.reversal_of)||null;
     renderAll({from,to,funds,assets,allFunds,sales,items:saleItemsQ.data||[],expenses,products,cashups,purchases,purchaseItems:purchaseItemsQ.data||[],moves});
   }catch(e){console.error(e);toast('Dashboard could not load: '+e.message,true)}finally{setLoading(false)}
 }
