@@ -462,9 +462,9 @@ async function cashupPreview() {
   if(error){out.textContent='Unable to verify combined cash-up status. Check Feasterville POS; standalone cash-up is disabled.';throw error;}
   if(data?.closed_at){
     const at=new Date(data.closed_at).toLocaleString('en-ZA',{timeZone:'Africa/Johannesburg',hour12:false});
-    out.innerHTML='<div class="summary-card"><span>Combined Birch Acres cash-up</span><strong style="color:#166534">CLOSED</strong><p>Saved '+escapeHtml(at)+' (SAST). No further Noshville cash-up is required.</p></div>';
+    out.innerHTML='<div class="summary-card"><span>Combined Birch Acres cash-up</span><strong style="color:#166534">LAST CASH-UP SAVED</strong><p>Saved '+escapeHtml(at)+' (SAST). New sales require an additional shared cash-up in Feasterville POS. Do not close separately here.</p></div>';
   }else{
-    out.innerHTML='<div class="summary-card"><span>Combined Birch Acres cash-up</span><strong style="color:#92400e">NOT CLOSED</strong><p>Complete the single shared till cash-up in Feasterville POS. For older dates, see the legacy history below.</p></div>';
+    out.innerHTML='<div class="summary-card"><span>Combined Birch Acres cash-up</span><strong style="color:#92400e">NOT CLOSED</strong><p>Complete the shared till cash-up in Feasterville POS. For older dates, see the legacy history below.</p></div>';
   }
 }
 async function loadCashups() {
