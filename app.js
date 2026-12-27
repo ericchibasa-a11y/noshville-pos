@@ -41,10 +41,11 @@ async function loadProfile() {
   updateCrossPosSwitch();
   document.querySelectorAll('[data-manager]').forEach(el=>el.classList.toggle('hidden',profile.role!=='manager'));
 }
+function canViewStock() { return profile?.is_active===true && profile.role==='manager'; }
 async function refreshBase() {
   const [c,p,s,b] = await Promise.all([
     sb.from('categories').select('*').eq('is_active',true).order('sort_order'),
-    sb.from('products').select('*').eq('is_active',true).order('name'),
+    sb.from('products').select(canViewStock()?'*':'id,sku,barcode,name,brand,pack_size,category_id,cost_price,selling_price,is_active,sellable_active,input_active,stock_parent_product_id,stock_multiplier,sale_unit,track_stock').eq('is_active',true).order('name'),
     sb.from('suppliers').select('*').eq('is_active',true).order('name'),
     sb.from('product_barcodes').select('*').order('created_at')
   ]);
@@ -83,9 +84,10 @@ function renderProductGrid() {
   if($('visibleProductCount')) $('visibleProductCount').textContent=`${list.length} item${list.length===1?'':'s'}`;
   if($('categoryButtons')) renderCategoryButtons();
   $('productGrid').innerHTML=list.map(p=>{
-    const stock=availableStock(p);
-    const reorder=Number(p.reorder_level||0);
-    const badge = stock<=0
+    const showStock=canViewStock();
+    const stock=showStock?availableStock(p):null;
+    const reorder=showStock?Number(p.reorder_level||0):null;
+    const badge = !showStock?'':stock<=0
       ? '<div class="stock-badge out">OUT OF STOCK</div>'
       : (p.track_stock && stock<=reorder ? '<div class="stock-badge low">LOW STOCK</div>' : '');
     const code=p.sku?`<div class="product-code">${p.sku}</div>`:'';
@@ -95,7 +97,7 @@ function renderProductGrid() {
       <strong class="product-name">${p.name}</strong>
       <div class="product-detail">${detail||'&nbsp;'}</div>
       <div class="price">${isManualProduce(p)?'Enter price':money(p.selling_price)}</div>
-      <div class="stock">Stock: ${stock.toFixed(3)}</div>
+      ${showStock?`<div class="stock">Stock: ${stock.toFixed(3)}</div>`:''}
     </div>`;
   }).join('') || '<div class="empty-products">No products found in this category.</div>';
   document.querySelectorAll('.product-card').forEach(el=>el.onclick=()=>addToCart(el.dataset.id));
@@ -560,7 +562,7 @@ async function loadWholesale() {
   status.textContent='Wholesale records loaded (read-only).';
 }
 function showTab(name) {
-  if(name==='wholesale' && profile?.role!=='manager') { toast('Manager access required',true); return; }
+  if(document.querySelector(`[data-tab="${name}"][data-manager]`) && !canViewStock()) { toast('Manager access required',true); return; }
   if(!$('tab-'+name)) return;
   document.querySelectorAll('.tab').forEach(x=>x.classList.remove('active')); document.querySelectorAll('.tabs button').forEach(x=>x.classList.remove('active'));
   $('tab-'+name).classList.add('active'); document.querySelector(`[data-tab="${name}"]`)?.classList.add('active');
